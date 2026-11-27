@@ -7,14 +7,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir \
-    fastapi>=0.115.0 \
-    uvicorn>=0.30.0 \
-    lightgbm>=4.5.0,<4.7.0 \
-    scikit-learn>=1.5.0 \
-    pandas>=2.2.0 \
-    pyarrow>=17.0.0 \
-    joblib>=1.4.0 \
-    prometheus-client>=0.20.0
+    "fastapi>=0.115.0" \
+    "uvicorn>=0.30.0" \
+    "lightgbm>=4.5.0,<4.7.0" \
+    "scikit-learn>=1.5.0" \
+    "pandas>=2.2.0" \
+    "pyarrow>=17.0.0" \
+    "joblib>=1.4.0" \
+    "prometheus-client>=0.20.0"
 
 COPY mlops/ /app/mlops/
 
