@@ -1,0 +1,17 @@
+pulselake:
+  target: "{{ env_var('DBT_TARGET', 'duckdb') }}"
+  outputs:
+    duckdb:
+      type: duckdb
+      path: "{{ env_var('DBT_DUCKDB_PATH', 'data/pulselake.duckdb') }}"
+      threads: 4
+
+    bigquery:
+      type: bigquery
+      method: oauth
+      project: "{{ env_var('GCP_PROJECT_ID', 'pulselake-sandbox-demo') }}"
+      dataset: "{{ env_var('BQ_GOLD_DATASET', 'pulselake_gold') }}"
+      location: "{{ env_var('GCP_REGION', 'EU') }}"
+      threads: 4
+      job_execution_timeout_seconds: 300
+      priority: interactive

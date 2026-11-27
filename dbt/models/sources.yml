@@ -1,0 +1,26 @@
+version: 2
+
+sources:
+  - name: pulselake_silver
+    description: "Pandera-validated Silver layer EV charging telemetry events."
+    schema: "{{ env_var('BQ_SILVER_DATASET', 'pulselake_silver') }}"
+    tables:
+      - name: ev_telemetry_events
+        description: "Deduplicated and quality-checked EV charging telemetry events."
+        meta:
+          external_location: "read_parquet('{{ env_var('SILVER_PARQUET_GLOB', 'data/lakehouse/silver/ev_telemetry_events/**/*.parquet') }}', hive_partitioning=true)"
+        columns:
+          - name: event_id
+            description: "Unique telemetry event UUID"
+            tests:
+              - not_null
+              - unique
+          - name: station_id
+            description: "Charging station identifier"
+            tests:
+              - not_null
+          - name: connector_status
+            description: "Connector state (CHARGING, IDLE, FAULT)"
+            tests:
+              - accepted_values:
+                  values: ["CHARGING", "IDLE", "FAULT"]

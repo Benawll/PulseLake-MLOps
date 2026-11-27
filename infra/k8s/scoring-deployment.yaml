@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pulselake-scoring-api
+  namespace: pulselake
+  labels:
+    app: pulselake-scoring-api
+    app.kubernetes.io/name: pulselake-scoring-api
+    app.kubernetes.io/part-of: pulselake-mlops
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: pulselake-scoring-api
+  template:
+    metadata:
+      labels:
+        app: pulselake-scoring-api
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/metrics"
+        prometheus.io/port: "8000"
+    spec:
+      containers:
+        - name: scoring-api
+          image: pulselake-mlops:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          env:
+            - name: MODEL_PATH
+              value: "/app/model/model.joblib"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          volumeMounts:
+            - name: model-artifacts
+              mountPath: /app/model
+              readOnly: true
+      volumes:
+        - name: model-artifacts
+          emptyDir: {}

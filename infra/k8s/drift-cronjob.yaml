@@ -1,0 +1,50 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: pulselake-drift-check
+  namespace: pulselake
+  labels:
+    app: pulselake-drift-check
+    app.kubernetes.io/name: pulselake-drift-check
+    app.kubernetes.io/part-of: pulselake-mlops
+spec:
+  schedule: "0 */6 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app: pulselake-drift-check
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: drift-detector
+              image: pulselake-mlops:latest
+              imagePullPolicy: IfNotPresent
+              command:
+                - python
+                - -m
+                - mlops.drift
+                - --reference
+                - /data/lakehouse/silver
+                - --current
+                - /data/bronze/ev_telemetry_drift.jsonl
+                - --output-dir
+                - /data/mlops/reports
+              resources:
+                requests:
+                  cpu: "200m"
+                  memory: "512Mi"
+                limits:
+                  cpu: "1000m"
+                  memory: "1Gi"
+              volumeMounts:
+                - name: lakehouse-data
+                  mountPath: /data
+          volumes:
+            - name: lakehouse-data
+              emptyDir: {}

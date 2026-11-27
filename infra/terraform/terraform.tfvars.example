@@ -1,0 +1,4 @@
+project_id     = "pulselake-sandbox-demo"
+region         = "EU"
+environment    = "dev"
+dataset_prefix = "pulselake"

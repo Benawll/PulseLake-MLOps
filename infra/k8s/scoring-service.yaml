@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: pulselake-scoring-api
+  namespace: pulselake
+  labels:
+    app: pulselake-scoring-api
+    app.kubernetes.io/name: pulselake-scoring-api
+    app.kubernetes.io/part-of: pulselake-mlops
+spec:
+  type: ClusterIP
+  selector:
+    app: pulselake-scoring-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
