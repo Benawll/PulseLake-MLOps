@@ -13,10 +13,16 @@ import joblib
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
-from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score, roc_auc_score
-from sklearn.model_selection import train_test_split
+from sklearn.metrics import (
+    accuracy_score,
+    average_precision_score,
+    f1_score,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+)
 
-from mlops.features import FEATURE_COLUMNS, extract_features, extract_target
+from mlops.features import FEATURE_COLUMNS, TARGET_COLUMN, build_supervised_dataset
 
 DEFAULT_EXPERIMENT_NAME = "pulselake-ev-fault-risk"
 DEFAULT_REGISTERED_MODEL_NAME = "pulselake-ev-fault-risk"
@@ -37,6 +43,7 @@ class TrainResult:
     precision: float
     recall: float
     roc_auc: float | None
+    pr_auc: float | None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -62,22 +69,23 @@ def train_fault_model(
     test_size: float = 0.2,
     seed: int = 42,
 ) -> TrainResult:
-    """Train a LightGBM fault-risk classifier and log run + model to MLflow."""
+    """Train a LightGBM short-term fault-risk classifier and log run + model to MLflow."""
     df = load_silver_dataframe(silver_dir)
     if len(df) < 10:
         raise ValueError(f"Need at least 10 Silver rows to train, got {len(df)}.")
 
-    X = extract_features(df)
-    y = extract_target(df)
+    X, y, timestamps = build_supervised_dataset(df)
+    if len(X) < 10:
+        raise ValueError(f"Need at least 10 supervised rows to train, got {len(X)}.")
 
-    stratify = y if y.nunique() > 1 and y.value_counts().min() >= 2 else None
-    X_train, X_test, y_train, y_test = train_test_split(
-        X,
-        y,
-        test_size=test_size,
-        random_state=seed,
-        stratify=stratify,
-    )
+    # Strict chronological 80/20 split on event_timestamp to prevent temporal leakage
+    split_idx = int(len(X) * (1.0 - test_size))
+    if split_idx < 1 or split_idx >= len(X):
+        raise ValueError(f"Invalid time-based split index {split_idx} for {len(X)} rows.")
+
+    X_train, X_test = X.iloc[:split_idx], X.iloc[split_idx:]
+    y_train, y_test = y.iloc[:split_idx], y.iloc[split_idx:]
+    split_timestamp = str(timestamps.iloc[split_idx])
 
     out_path = Path(output_dir)
     out_path.mkdir(parents=True, exist_ok=True)
@@ -90,8 +98,8 @@ def train_fault_model(
         "n_estimators": n_estimators,
         "learning_rate": learning_rate,
         "max_depth": max_depth,
+        "min_child_samples": 10,
         "random_state": seed,
-        "class_weight": "balanced",
         "n_jobs": 1,
         "verbosity": -1,
     }
@@ -113,8 +121,10 @@ def train_fault_model(
     precision = round(float(precision_score(y_test, y_pred, zero_division=0)), 4)
     recall = round(float(recall_score(y_test, y_pred, zero_division=0)), 4)
     roc_auc: float | None = None
+    pr_auc: float | None = None
     if y_test.nunique() > 1:
         roc_auc = round(float(roc_auc_score(y_test, y_prob)), 4)
+        pr_auc = round(float(average_precision_score(y_test, y_prob)), 4)
 
     fault_rate = round(float(y.mean()), 4)
 
@@ -125,6 +135,9 @@ def train_fault_model(
         col: int(imp) for col, imp in zip(FEATURE_COLUMNS, model.feature_importances_, strict=True)
     }
     metadata = {
+        "target": TARGET_COLUMN,
+        "split_strategy": "time_based_chronological",
+        "split_timestamp": split_timestamp,
         "feature_columns": FEATURE_COLUMNS,
         "feature_importance": feature_importance,
         "metrics": {
@@ -133,6 +146,7 @@ def train_fault_model(
             "precision": precision,
             "recall": recall,
             "roc_auc": roc_auc,
+            "pr_auc": pr_auc,
         },
         "num_train_rows": len(X_train),
         "num_test_rows": len(X_test),
@@ -152,6 +166,9 @@ def train_fault_model(
 
     with mlflow.start_run(run_name="lightgbm-fault-classifier") as run:
         mlflow.log_params(params)
+        mlflow.log_param("target", TARGET_COLUMN)
+        mlflow.log_param("split_strategy", "time_based_chronological")
+        mlflow.log_param("split_timestamp", split_timestamp)
         mlflow.log_param("num_train_rows", len(X_train))
         mlflow.log_param("num_test_rows", len(X_test))
         mlflow.log_param("features", ",".join(FEATURE_COLUMNS))
@@ -163,6 +180,8 @@ def train_fault_model(
         mlflow.log_metric("fault_rate", fault_rate)
         if roc_auc is not None:
             mlflow.log_metric("roc_auc", roc_auc)
+        if pr_auc is not None:
+            mlflow.log_metric("pr_auc", pr_auc)
 
         mlflow.log_artifact(str(metadata_file))
         mlflow.lightgbm.log_model(
@@ -184,6 +203,7 @@ def train_fault_model(
         precision=precision,
         recall=recall,
         roc_auc=roc_auc,
+        pr_auc=pr_auc,
     )
 
 

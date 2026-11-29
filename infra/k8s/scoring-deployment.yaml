@@ -21,6 +21,43 @@ spec:
         prometheus.io/path: "/metrics"
         prometheus.io/port: "8000"
     spec:
+      initContainers:
+        - name: fetch-model
+          image: cgr.dev/chainguard/minio-client:latest-dev
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -c
+            - >
+              mc alias set minio "$MINIO_ENDPOINT" "$MINIO_ACCESS_KEY" "$MINIO_SECRET_KEY" &&
+              mc cp "minio/$MODEL_OBJECT_PATH" /app/model/model.joblib
+          env:
+            - name: MINIO_ENDPOINT
+              value: "http://minio.pulselake.svc.cluster.local:9000"
+            - name: MINIO_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: pulselake-minio-credentials
+                  key: access-key
+                  optional: true
+            - name: MINIO_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: pulselake-minio-credentials
+                  key: secret-key
+                  optional: true
+            - name: MODEL_OBJECT_PATH
+              value: "mlflow/pulselake-ev-fault-risk/latest/model.joblib"
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "200m"
+              memory: "128Mi"
+          volumeMounts:
+            - name: model-artifacts
+              mountPath: /app/model
       containers:
         - name: scoring-api
           image: pulselake-mlops:latest
@@ -56,5 +93,7 @@ spec:
               mountPath: /app/model
               readOnly: true
       volumes:
+        # Shared ephemeral volume populated by the fetch-model initContainer before scoring-api starts.
+        # In production, this can also be backed by a ReadOnlyMany PersistentVolumeClaim.
         - name: model-artifacts
           emptyDir: {}

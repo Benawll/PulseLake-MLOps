@@ -47,54 +47,126 @@ class EVTelemetryEvent:
         return json.dumps(self.to_dict())
 
 
+def _sample_telemetry_for_state(
+    rng: random.Random,
+    health_state: str,
+    drift: bool,
+) -> tuple[str, float, float, float, float]:
+    """Sample overlapping telemetry values for a connector health state.
+
+    Returns ``(connector_status, power_kw, voltage_v, temperature_c, soc_percent)``.
+    Normal and pre-fault distributions intentionally overlap to reflect realistic
+    sensor noise, ambient thermal swings, and transient grid droop.
+    """
+    temp_shift = 15.0 if drift else 0.0
+    voltage_shift = -35.0 if drift else 0.0
+    power_scale = 0.82 if drift else 1.0
+
+    if health_state == "FAULT":
+        connector_status = "FAULT"
+        power_kw = 0.0
+        voltage_v = round(rng.gauss(290.0 + voltage_shift, 35.0), 2)
+        temperature_c = round(rng.gauss(64.0 + temp_shift, 9.0), 2)
+        soc_percent = round(rng.uniform(5.0, 90.0), 2)
+    elif health_state == "PRE_FAULT":
+        # Connector is still operational (CHARGING/IDLE) while showing noisy stress precursors
+        connector_status = "CHARGING" if rng.random() < 0.85 else "IDLE"
+        if connector_status == "CHARGING":
+            power_kw = round(rng.uniform(15.0, 220.0) * power_scale, 2)
+            voltage_v = round(rng.gauss(346.0 + voltage_shift, 22.0), 2)
+            temperature_c = round(rng.gauss(60.0 + temp_shift, 8.5), 2)
+            soc_percent = round(rng.uniform(10.0, 95.0), 2)
+        else:
+            power_kw = 0.0
+            voltage_v = round(rng.gauss(342.0 + voltage_shift, 20.0), 2)
+            temperature_c = round(rng.gauss(53.0 + temp_shift, 8.0), 2)
+            soc_percent = round(rng.uniform(5.0, 95.0), 2)
+    else:  # NORMAL
+        connector_status = "CHARGING" if rng.random() < 0.68 else "IDLE"
+        if connector_status == "CHARGING":
+            power_kw = round(rng.uniform(22.0, 320.0) * power_scale, 2)
+            voltage_v = round(rng.gauss(405.0 + voltage_shift, 16.0), 2)
+            temperature_c = round(
+                rng.gauss(37.0 + 0.02 * power_kw + temp_shift, 7.0),
+                2,
+            )
+            soc_percent = round(rng.uniform(10.0, 95.0), 2)
+        else:
+            power_kw = 0.0
+            voltage_v = round(rng.gauss(400.0 + voltage_shift, 13.0), 2)
+            temperature_c = round(rng.gauss(25.0 + temp_shift, 5.5), 2)
+            soc_percent = round(rng.uniform(0.0, 100.0), 2)
+
+    # Clamp physical ranges for clean events (aligned with dbt assert_valid_power_and_soc)
+    voltage_v = max(180.0, min(900.0, voltage_v))
+    temperature_c = max(-20.0, min(95.0, temperature_c))
+    return connector_status, power_kw, voltage_v, temperature_c, soc_percent
+
+
+def _next_health_state(rng: random.Random, current_state: str, drift: bool) -> str:
+    """Advance per-connector latent health state (NORMAL -> PRE_FAULT -> FAULT).
+
+    Includes both false alarms (PRE_FAULT self-recovery) and abrupt unannounced
+    faults (NORMAL -> FAULT) so short-term fault prediction has realistic noise.
+    """
+    r = rng.random()
+    if current_state == "FAULT":
+        return "FAULT" if r < 0.12 else "NORMAL"
+    if current_state == "PRE_FAULT":
+        # 80% progress to a fault at t+1; 20% self-recover without faulting
+        return "FAULT" if r < 0.80 else "NORMAL"
+
+    # NORMAL transitions
+    if drift:
+        p_pre_fault = 0.24
+        p_sudden_fault = 0.04
+    else:
+        p_pre_fault = 0.046
+        p_sudden_fault = 0.008
+
+    if r < p_pre_fault:
+        return "PRE_FAULT"
+    if r < p_pre_fault + p_sudden_fault:
+        return "FAULT"
+    return "NORMAL"
+
+
 def generate_clean_event(
     rng: random.Random,
     timestamp: datetime,
     drift: bool = False,
     stations: tuple[str, ...] = DEFAULT_STATIONS,
+    station_id: str | None = None,
+    connector_id: int | None = None,
+    health_state: str | None = None,
 ) -> dict[str, Any]:
     """Generate a valid EV telemetry event, optionally with controlled data drift."""
-    station_id = rng.choice(stations)
-    connector_id = rng.randint(1, CONNECTORS_PER_STATION)
+    resolved_station = station_id or rng.choice(stations)
+    resolved_connector = connector_id or rng.randint(1, CONNECTORS_PER_STATION)
 
-    # Drift scenario: higher fault rate, elevated temperature, lower voltage
-    if drift:
-        status_weights = (0.50, 0.25, 0.25)
-        temp_shift = 15.0
-        voltage_shift = -35.0
-        power_scale = 0.82
+    if health_state is None:
+        fault_prob = 0.22 if drift else 0.05
+        pre_fault_prob = 0.15 if drift else 0.05
+        draw = rng.random()
+        if draw < fault_prob:
+            resolved_state = "FAULT"
+        elif draw < fault_prob + pre_fault_prob:
+            resolved_state = "PRE_FAULT"
+        else:
+            resolved_state = "NORMAL"
     else:
-        status_weights = (0.65, 0.30, 0.05)
-        temp_shift = 0.0
-        voltage_shift = 0.0
-        power_scale = 1.0
+        resolved_state = health_state
 
-    connector_status = rng.choices(VALID_STATUSES, weights=status_weights, k=1)[0]
-
-    if connector_status == "CHARGING":
-        power_kw = round(rng.uniform(22.0, 320.0) * power_scale, 2)
-        voltage_v = round(rng.gauss(410.0 + voltage_shift, 12.0), 2)
-        temperature_c = round(rng.gauss(38.0 + temp_shift, 5.0), 2)
-        soc_percent = round(rng.uniform(10.0, 95.0), 2)
-    elif connector_status == "IDLE":
-        power_kw = 0.0
-        voltage_v = round(rng.gauss(400.0 + voltage_shift, 5.0), 2)
-        temperature_c = round(rng.gauss(24.0 + temp_shift, 3.0), 2)
-        soc_percent = round(rng.uniform(0.0, 100.0), 2)
-    else:  # FAULT
-        power_kw = 0.0
-        voltage_v = round(rng.uniform(180.0, 320.0), 2)
-        temperature_c = round(rng.gauss(62.0 + temp_shift, 6.0), 2)
-        soc_percent = round(rng.uniform(5.0, 90.0), 2)
-
-    # Clamp physical ranges for clean events
-    voltage_v = max(100.0, min(900.0, voltage_v))
-    temperature_c = max(-20.0, min(95.0, temperature_c))
+    connector_status, power_kw, voltage_v, temperature_c, soc_percent = _sample_telemetry_for_state(
+        rng=rng,
+        health_state=resolved_state,
+        drift=drift,
+    )
 
     event = EVTelemetryEvent(
         event_id=str(uuid.UUID(int=rng.getrandbits(128), version=4)),
-        station_id=station_id,
-        connector_id=connector_id,
+        station_id=resolved_station,
+        connector_id=resolved_connector,
         event_timestamp=timestamp.astimezone(timezone.utc).isoformat(),
         power_kw=power_kw,
         voltage_v=voltage_v,
@@ -157,14 +229,39 @@ def generate_event_batch(
     base_ts = start_time or datetime(2026, 11, 1, 8, 0, 0, tzinfo=timezone.utc)
     drift = mode == "drift"
 
+    # Maintain per-(station_id, connector_id) latent health state for realistic time series
+    connector_states: dict[tuple[str, int], str] = {
+        (station, conn): "NORMAL"
+        for station in DEFAULT_STATIONS
+        for conn in range(1, CONNECTORS_PER_STATION + 1)
+    }
+
     events: list[dict[str, Any]] = []
     for idx in range(num_events):
-        ts = base_ts + timedelta(seconds=idx // 10)
+        ts = base_ts + timedelta(milliseconds=idx * 100)
         if events and duplicate_rate > 0 and rng.random() < duplicate_rate:
             events.append(dict(rng.choice(events)))
             continue
 
-        event = generate_clean_event(rng=rng, timestamp=ts, drift=drift)
+        station_id = rng.choice(DEFAULT_STATIONS)
+        connector_id = rng.randint(1, CONNECTORS_PER_STATION)
+        key = (station_id, connector_id)
+        current_state = connector_states[key]
+
+        event = generate_clean_event(
+            rng=rng,
+            timestamp=ts,
+            drift=drift,
+            station_id=station_id,
+            connector_id=connector_id,
+            health_state=current_state,
+        )
+        connector_states[key] = _next_health_state(
+            rng=rng,
+            current_state=current_state,
+            drift=drift,
+        )
+
         if anomaly_rate > 0 and rng.random() < anomaly_rate:
             event = inject_anomaly(event, rng=rng)
         events.append(event)
